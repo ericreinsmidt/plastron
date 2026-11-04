@@ -31,6 +31,11 @@ null::sysinit:/bin/ln -sf /proc/self/fd/2 /dev/stderr
 # The battery on the lights on the side
 ::respawn:/usr/sbin/gauge
 
+# A TortOS update (TortOS#69): TortOS sends init SIGQUIT, and once the
+# shutdown lines below have run and everything else is killed, init replaces
+# itself with the updater, which writes the new system and restarts
+::restart:/usr/sbin/tortos-update
+
 # Busybox runs these before it kills the remaining processes, so stop them
 # here first: anything still holding a file open for writing (Mesa's shader
 # cache, a game's save) made the read-only remount fail, and every next boot

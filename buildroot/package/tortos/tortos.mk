@@ -54,7 +54,9 @@ define TORTOS_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) -f mk/cross.mk \
 		CC="$(TARGET_CC)" SYSROOT="$(STAGING_DIR)" DEVICE=$(TORTOS_DEVICE) \
 		BUILD=$(TORTOS_BUILD_DIR) VERSION="$(TORTOS_VERSION_NUMBER)" \
-		$(TORTOS_BUILD_DIR)/tortos.elf $(TORTOS_BUILD_DIR)/muse $(TORTOS_EXTRA)
+		XZ_DIR=/tortos-vendor/xz-embedded \
+		$(TORTOS_BUILD_DIR)/tortos.elf $(TORTOS_BUILD_DIR)/muse \
+		$(TORTOS_BUILD_DIR)/tortos-update $(TORTOS_EXTRA)
 endef
 #
 # And on the Brick, the one with Bluetooth, btplayer (tools/btplayer.c): a
@@ -93,6 +95,16 @@ define TORTOS_INSTALL_TARGET_CMDS
 		sh $(@D)/mk/payload.sh
 endef
 endif
+
+# The updater (TortOS's tools/tortos-update/, TortOS#69), on the root rather
+# than the card: it runs after the card is unmounted, as init's ::restart:
+# action (each board's inittab), and writes the system it was installed with.
+# Static, built from TortOS's mk/cross.mk with XZ Embedded from the vendor/
+# the Makefile mounts.
+define TORTOS_INSTALL_UPDATER
+	$(INSTALL) -D -m 0755 $(@D)/$(TORTOS_BUILD_DIR)/tortos-update $(TARGET_DIR)/usr/sbin/tortos-update
+endef
+TORTOS_POST_INSTALL_TARGET_HOOKS += TORTOS_INSTALL_UPDATER
 
 # Its start and stop, the same on both devices: copied onto the card from the
 # image when the card has no TortOS or an older one, launch.sh run, and at

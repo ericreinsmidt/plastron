@@ -21,6 +21,11 @@ null::sysinit:/bin/ln -sf /proc/self/fd/2 /dev/stderr
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/usbgadget start
 
+# A TortOS update (TortOS#69): TortOS sends init SIGQUIT, and once the
+# shutdown lines below have run and everything else is killed, init replaces
+# itself with the updater, which writes the new system and restarts
+::restart:/usr/sbin/tortos-update
+
 # TortOS and Diatom first (Diatom saves the running game on SIGTERM), then
 # everything else, then the card, then the root read-only, so the next boot
 # has no journal to replay
