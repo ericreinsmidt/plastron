@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Subject: [PATCH] A write to the USB supply's input_current_limit from user
+ space is taken even when a Type-C source offers 1.5 or 3 A on CC, so TortOS
+ can lower it while Down To The Wire is open: the Brick's data over the cable
+ breaks while it charges hard. On a Mac's Type-C port, which offers 3 A, at a
+ limit of 1.5 A and up 50 MiB from the Brick came with about 350 receive
+ errors at a quarter of the speed, or its sending stopped within seconds; at
+ 1 A it came clean, twice. The USB device driver's 500 mA at a bus reset
+ still leaves an offered 1.5 or 3 A alone
+
+---
+--- a/drivers/power/supply/axp2202_charger.c
++++ b/drivers/power/supply/axp2202_charger.c
+@@ -582,7 +582,12 @@
+  * then asks for 500 mA here (sunxi_set_cur_vol_work, in mA, as Allwinner's
+  * drivers pass it; a value of 10000 or more is taken as the class's uA).
+  * A source offering 1.5 or 3 A on CC keeps what it offers: a computer's
+- * Type-C port that says so means it. Measured on the Brick 2026-10-14: a
++ * Type-C port that says so means it. A write from user space, in uA, is taken
++ * whatever the source offers: the Brick's data over the cable breaks while it
++ * charges hard, so TortOS lowers the limit while Down To The Wire is open and
++ * puts it back after (on a Mac's 3 A Type-C port, 2026-11-06: at 1.5 A and up,
++ * 50 MiB from the Brick came damaged and slow or the link stopped; at 1 A,
++ * clean, twice). Measured on the Brick 2026-10-14: a
+  * USB-A charger and a Mac's USB-A port both get 2000 mA without this, and
+  * BC1.2 reads "dedicated charger" on both, so the bus reset is what tells
+  * them apart.
+@@ -614,11 +619,19 @@
+ 
+ 	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT)
+ 		return -EINVAL;
+-	/* Bits 5:4 of the CC status: 2 is 1.5 A offered, 3 is 3 A */
+-	if (!regmap_read(di->regmap, AXP2202_CC_STAT0, &cc) &&
+-	    ((cc >> 4) & 3) >= 2)
+-		return 0;
+-	ma = val->intval >= 10000 ? val->intval / 1000 : val->intval;
++	/*
++	 * The USB device driver's request, in mA, leaves what a source offers
++	 * on CC alone (bits 5:4 of the CC status: 2 is 1.5 A offered, 3 is
++	 * 3 A). One from user space, in uA, is always taken.
++	 */
++	if (val->intval < 10000) {
++		if (!regmap_read(di->regmap, AXP2202_CC_STAT0, &cc) &&
++		    ((cc >> 4) & 3) >= 2)
++			return 0;
++		ma = val->intval;
++	} else {
++		ma = val->intval / 1000;
++	}
+ 	ma = clamp_val(ma, 100, 3250);
+ 	return regmap_update_bits(di->regmap, AXP2202_IIN_LIM, GENMASK(5, 0),
+ 				  (ma - 100) / 50);
