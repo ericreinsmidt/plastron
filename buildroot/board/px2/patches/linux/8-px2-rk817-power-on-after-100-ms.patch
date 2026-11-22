@@ -1,0 +1,31 @@
+From: plastron
+Subject: [PATCH] mfd: rk8xx: the RK817 powers on after a 100 ms button press
+
+The RK817 powers on once its button has been held 500 ms, its OTP
+default; bit 7 of PMIC_PWRON_KEY (0xF7) makes it 100 ms, as the RK809
+ships. Set it from the RK817's register table at probe.
+
+On the GKD Pixel 2 the picture comes 0.37 s sooner after the press. The
+setting takes effect from the next power-on and lasts while the battery
+is connected.
+---
+ drivers/mfd/rk8xx-core.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/mfd/rk8xx-core.c b/drivers/mfd/rk8xx-core.c
+--- a/drivers/mfd/rk8xx-core.c
++++ b/drivers/mfd/rk8xx-core.c
+@@ -286,6 +286,13 @@
+ 	{RK817_GPIO_INT_CFG, RK817_INT_POL_MSK, RK817_INT_POL_L},
+ 	{RK817_SYS_CFG(1), RK817_HOTDIE_TEMP_MSK | RK817_TSD_TEMP_MSK,
+ 					   RK817_HOTDIE_105 | RK817_TSD_140},
++	/*
++	 * plastron: power on after the button is held 100 ms rather than the
++	 * RK817's OTP default of 500 ms (bit 7 of PMIC_PWRON_KEY, 0xF7; the
++	 * RK809 ships at 100 ms). It takes effect from the next power-on and
++	 * lasts while the battery is connected.
++	 */
++	{RK817_SYS_CFG(6), BIT(7), BIT(7)},
+ };
+
+ static const struct rk808_reg_data rk818_pre_init_reg[] = {
