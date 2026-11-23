@@ -497,9 +497,18 @@
 		 * 16 and 80 ms: 640 ms where 280 were meant, measured on the
 		 * device. They're written in hex below: 0x64, 0x78, 0xa, 0x32.
 		 * delays= is decimal (get_options) and unchanged.
+		 *
+		 * plastron: two waits the panel's controller (ST7701S) doesn't
+		 * ask for are short now. After Display On (29) its datasheet
+		 * asks for none: 50 ms -> 20 (wait=14). And the fourth of
+		 * delays=, "enable", comes after the driver's own second Sleep Out, which
+		 * does nothing as the sequence's 11 and its 120 ms came before
+		 * it: 120 ms -> 20. The reset's 150 ms stays (the wake bug
+		 * above), and so do the waits that keep Sleep Out 120 ms after
+		 * the reset is released, as the datasheet does ask.
 		 */
 		panel_description =
-			"G size=68,121 delays=20,150,20,120,20 format=rgb888 lanes=2 flags=0xe03",
+			"G size=68,121 delays=20,150,20,20,20 format=rgb888 lanes=2 flags=0xe03",
 			"M clock=25000 horizontal=480,40,10,40 vertical=640,40,10,40 default=1",
 			"I seq=ff7701000013",
 			"I seq=ef08",
@@ -532,7 +541,7 @@
 			"I seq=e8000c wait=a",
 			"I seq=e80000",
 			"I seq=ff7701000000",
-			"I seq=29 wait=32";
+			"I seq=29 wait=14";
 		backlight = <&backlight>;
 		vdd-supply = <&vcc_mipi_lcd0>;
 		iovcc-supply = <&vcc_mipi_lcd0>;
