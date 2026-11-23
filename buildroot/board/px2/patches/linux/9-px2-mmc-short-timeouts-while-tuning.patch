@@ -1,0 +1,124 @@
+From: plastron
+Subject: [PATCH] mmc: dw_mmc, dw_mmc-rockchip: short timeouts while tuning
+
+Tuning the GKD Pixel 2's SD card for SDR104 took 130 to 260 ms of every
+boot, and the root file system waited for it. A phase whose response
+fails its CRC is left to finish its data phase, and when no data comes
+the controller waits out the whole data timeout (150 ms asked, about
+112 ms after the 24-bit TMOUT cap at 150 MHz), and the driver's timer adds
+10 ms more to any phase that gets no data. While tuning, cap the data
+timeout at 100 us, through the driver's set_data_timeout hook, and the
+timer's spare at 1 ms; other requests keep the generic timeouts.
+---
+--- a/drivers/mmc/host/dw_mmc-rockchip.c
++++ b/drivers/mmc/host/dw_mmc-rockchip.c
+@@ -38,6 +38,7 @@
+ 	bool			internal_phase;
+ 	int                     sample_phase;
+ 	int                     drv_phase;
++	bool			tuning;
+ };
+ 
+ /*
+@@ -290,6 +291,46 @@
+ 	}
+ }
+ 
++/*
++ * plastron: a short data timeout while tuning. After a response CRC error
++ * the controller is left to finish the data phase (see dw_mmc.c: a stop
++ * command mid-tuning confuses it), and when no data comes it waits out the
++ * whole data timeout: tuning asks for 150 ms, which the 24-bit TMOUT field
++ * caps at about 112 ms at 150 MHz. The GKD Pixel 2's tuning took 130 to
++ * 260 ms of every boot, which the root file system waited on. A tuning
++ * block arrives within microseconds: 100 us is ample.
++ * Everything else keeps the generic timeout, computed as dw_mmc.c does.
++ */
++#define DW_MCI_RK_TUNING_TIMEOUT_NS	(100 * NSEC_PER_USEC)
++
++static void dw_mci_rk3288_set_data_timeout(struct dw_mci *host,
++					   unsigned int timeout_ns)
++{
++	struct dw_mci_rockchip_priv_data *priv = host->priv;
++	u32 clk_div, tmout;
++	u64 tmp;
++
++	if (priv->tuning)
++		timeout_ns = min_t(unsigned int, timeout_ns,
++				   DW_MCI_RK_TUNING_TIMEOUT_NS);
++
++	clk_div = (mci_readl(host, CLKDIV) & 0xFF) * 2;
++	if (clk_div == 0)
++		clk_div = 1;
++
++	tmp = DIV_ROUND_UP_ULL((u64)timeout_ns * host->bus_hz, NSEC_PER_SEC);
++	tmp = DIV_ROUND_UP_ULL(tmp, clk_div);
++
++	/* TMOUT[7:0] (RESPONSE_TIMEOUT) at its maximum, TMOUT[31:8] (DATA) */
++	tmout = 0xFF;
++	if (!tmp || tmp > 0xFFFFFF)
++		tmout |= (0xFFFFFF << 8);
++	else
++		tmout |= (tmp & 0xFFFFFF) << 8;
++
++	mci_writel(host, TMOUT, tmout);
++}
++
+ #define TUNING_ITERATION_TO_PHASE(i, num_phases) \
+ 		(DIV_ROUND_UP((i) * 360, num_phases))
+ 
+@@ -321,6 +362,7 @@
+ 		return -ENOMEM;
+ 
+ 	/* Try each phase and extract good ranges */
++	priv->tuning = true;
+ 	for (i = 0; i < priv->num_phases; ) {
+ 		rockchip_mmc_set_phase(host, true,
+ 				       TUNING_ITERATION_TO_PHASE(
+@@ -357,6 +399,7 @@
+ 
+ 		prev_v = v;
+ 	}
++	priv->tuning = false;
+ 
+ 	if (range_count == 0) {
+ 		dev_warn(host->dev, "All phases bad!");
+@@ -537,6 +580,7 @@
+ 	.common_caps		= MMC_CAP_CMD23,
+ 	.set_ios		= dw_mci_rk3288_set_ios,
+ 	.execute_tuning		= dw_mci_rk3288_execute_tuning,
++	.set_data_timeout	= dw_mci_rk3288_set_data_timeout,
+ 	.parse_dt		= dw_mci_rk3288_parse_dt,
+ 	.init			= dw_mci_rockchip_init,
+ };
+@@ -545,6 +589,7 @@
+ 	.common_caps		= MMC_CAP_CMD23,
+ 	.set_ios		= dw_mci_rk3288_set_ios,
+ 	.execute_tuning		= dw_mci_rk3288_execute_tuning,
++	.set_data_timeout	= dw_mci_rk3288_set_data_timeout,
+ 	.parse_dt		= dw_mci_rk3576_parse_dt,
+ 	.init			= dw_mci_rockchip_init,
+ };
+--- a/drivers/mmc/host/dw_mmc.c
++++ b/drivers/mmc/host/dw_mmc.c
+@@ -1867,8 +1867,18 @@
+ 
+ 	dev_dbg(host->dev, "drto_ms: %u\n", drto_ms);
+ 
+-	/* add a bit spare time */
+-	drto_ms += 10;
++	/*
++	 * add a bit spare time
++	 *
++	 * plastron: 1 ms of it while tuning. A tuning phase that gets no
++	 * data waits out this timer, 10 ms each time otherwise.
++	 */
++	if (host->mrq && host->mrq->cmd &&
++	    (host->mrq->cmd->opcode == MMC_SEND_TUNING_BLOCK ||
++	     host->mrq->cmd->opcode == MMC_SEND_TUNING_BLOCK_HS200))
++		drto_ms += 1;
++	else
++		drto_ms += 10;
+ 
+ 	spin_lock_irqsave(&host->irq_lock, irqflags);
+ 	if (!test_bit(EVENT_DATA_COMPLETE, &host->pending_events))
