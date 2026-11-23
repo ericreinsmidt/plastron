@@ -1,0 +1,36 @@
+From: plastron
+Subject: [PATCH] usb: dwc2: bypass the IDDIG debounce filter before the first forced mode
+
+With a role switch, dwc2_drd_init() sets GOTGCTL_DBNCE_FLTR_BYPASS near the
+end of the probe, and the filter stays bypassed from then on. Before that
+the probe forces host and then device mode to read the hardware
+parameters, each waiting the filter out, and dwc2_clear_force_mode()
+sleeps 100 ms for it. On the GKD Pixel 2 that was 130 ms of probe, run from
+deferred_probe_initcall, so the root mount and init waited for it. Set the
+bypass right after the core reset when the device has usb-role-switch: the
+controller ends the probe as it did, without the waits.
+---
+--- a/drivers/usb/dwc2/platform.c
++++ b/drivers/usb/dwc2/platform.c
+@@ -510,6 +510,21 @@
+ 	if (retval)
+ 		goto error;
+ 
++	/*
++	 * plastron: with a role switch, dwc2_drd_init() bypasses the IDDIG
++	 * debounce filter further down this probe, and it stays bypassed.
++	 * Bypass it from here instead. Until it is, each forced mode change
++	 * below waits the filter out and clearing the force sleeps 100 ms for
++	 * it: 130 ms of this probe on the GKD Pixel 2, which the root mount
++	 * waited for.
++	 */
++	if (device_property_read_bool(hsotg->dev, "usb-role-switch")) {
++		u32 gotgctl = dwc2_readl(hsotg, GOTGCTL);
++
++		gotgctl |= GOTGCTL_DBNCE_FLTR_BYPASS;
++		dwc2_writel(hsotg, gotgctl, GOTGCTL);
++	}
++
+ 	/* Detect config values from hardware */
+ 	retval = dwc2_get_hwparams(hsotg);
+ 	if (retval)
