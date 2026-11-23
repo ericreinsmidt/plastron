@@ -503,12 +503,18 @@
 		 * asks for none: 50 ms -> 20 (wait=14). And the fourth of
 		 * delays=, "enable", comes after the driver's own second Sleep Out, which
 		 * does nothing as the sequence's 11 and its 120 ms came before
-		 * it: 120 ms -> 20. The reset's 150 ms stays (the wake bug
-		 * above), and so do the waits that keep Sleep Out 120 ms after
-		 * the reset is released, as the datasheet does ask.
+		 * it: 120 ms -> 20. The waits that keep Sleep Out 120 ms after
+		 * the reset is released stay, as the datasheet does ask.
+		 *
+		 * The reset is held 10 ms, not 150 (the second of delays=): the
+		 * ST7701S asks for 10 us. The 150 was for a corruption on wake
+		 * from suspend, which this kernel doesn't have (CONFIG_SUSPEND
+		 * is off), and nothing else powers the panel down, so it starts
+		 * once a boot, from power-on. If suspend ever comes back, look
+		 * at this first.
 		 */
 		panel_description =
-			"G size=68,121 delays=20,150,20,20,20 format=rgb888 lanes=2 flags=0xe03",
+			"G size=68,121 delays=20,10,20,20,20 format=rgb888 lanes=2 flags=0xe03",
 			"M clock=25000 horizontal=480,40,10,40 vertical=640,40,10,40 default=1",
 			"I seq=ff7701000013",
 			"I seq=ef08",
