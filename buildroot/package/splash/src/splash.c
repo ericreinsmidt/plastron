@@ -15,8 +15,13 @@
  * keeps that frame up until TortOS's replaces it. If the animation finishes
  * first, the logo simply stays.
  *
+ * The frames are read and the first one unpacked before the display is
+ * opened: opening it waits until the kernel has finished powering the panel
+ * up, and reading them after that wait put 50 to 150 ms between the panel
+ * being ready and the picture.
+ *
  * Logs "splash: panel lit at ... s", which is how the boot's first picture is
- * timed, and where it stopped.
+ * timed, the times of its own steps, and where it stopped.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -73,7 +78,11 @@ static int frames_open(void)
 	if (fd < 0 || fstat(fd, &st) < 0 || st.st_size < 12) return -1;
 	frames = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
 	close(fd);
-	if (frames == MAP_FAILED || memcmp(frames, "TSPL", 4)) return -1;
+	if (frames == MAP_FAILED) return -1;
+	/* All of it off the card now, in the background, not a frame at a time
+	 * as the animation reaches each */
+	madvise((void *)frames, st.st_size, MADV_WILLNEED);
+	if (memcmp(frames, "TSPL", 4)) return -1;
 	frames_size = st.st_size;
 	frame_w = frames[4] | frames[5] << 8;
 	frame_h = frames[6] | frames[7] << 8;
@@ -107,19 +116,21 @@ static void frame_decode(unsigned n, uint32_t *out, uint32_t pitch_px)
 }
 
 struct buffer {
+	uint32_t handle;
 	uint32_t fb;
 	uint32_t *map;
 };
 
-static int buffer_create(int fd, const drmModeModeInfo *mode, struct buffer *b,
+static int buffer_create(int fd, uint32_t width, uint32_t height, struct buffer *b,
 			 uint32_t *pitch, uint64_t *size)
 {
 	struct drm_mode_create_dumb create = {
-		.width = mode->hdisplay, .height = mode->vdisplay, .bpp = 32
+		.width = width, .height = height, .bpp = 32
 	};
 
 	if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &create)) return -1;
-	if (drmModeAddFB(fd, mode->hdisplay, mode->vdisplay, 24, 32, create.pitch,
+	b->handle = create.handle;
+	if (drmModeAddFB(fd, width, height, 24, 32, create.pitch,
 			 create.handle, &b->fb)) return -1;
 	struct drm_mode_map_dumb map = { .handle = create.handle };
 	if (drmIoctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &map)) return -1;
@@ -128,6 +139,26 @@ static int buffer_create(int fd, const drmModeModeInfo *mode, struct buffer *b,
 	*pitch = create.pitch;
 	*size = create.size;
 	return 0;
+}
+
+static void buffer_destroy(int fd, struct buffer *b, uint64_t size)
+{
+	struct drm_mode_destroy_dumb destroy = { .handle = b->handle };
+
+	munmap(b->map, size);
+	drmModeRmFB(fd, b->fb);
+	drmIoctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+}
+
+/* Two buffers of this size and ordinary memory to unpack into; 0 when ready */
+static int picture_create(int fd, uint32_t width, uint32_t height, struct buffer buf[2],
+			  uint32_t *pitch, uint64_t *size, uint32_t **pixels)
+{
+	if (buffer_create(fd, width, height, &buf[0], pitch, size) ||
+	    buffer_create(fd, width, height, &buf[1], pitch, size))
+		return -1;
+	*pixels = malloc(*size);
+	return *pixels ? 0 : -1;
 }
 
 /*
@@ -184,15 +215,54 @@ static void flip_done(int fd, unsigned seq, unsigned sec, unsigned usec, void *d
 int main(void)
 {
 	struct sigaction sa = { .sa_handler = on_stop };
+	double t_main = since_boot();
 
 	/* No SA_RESTART: a wait in progress returns, and the loop sees the flag */
 	sigaction(SIGUSR1, &sa, NULL);
 
+	/*
+	 * The frames first, and the first of them unpacked into ordinary
+	 * memory, before the display is opened: opening it waits until the
+	 * kernel has finished powering the panel up, about 0.6 s after it
+	 * starts, and the frames take about 50 ms to come off the card. Tightly
+	 * packed, as the buffer's pitch isn't known until there is a buffer.
+	 */
+	int animated = frames_open() == 0;
+	uint32_t *first = NULL;
+	if (animated) {
+		first = malloc((size_t)frame_w * frame_h * 4);
+		if (first)
+			frame_decode(0, first, frame_w);
+		else
+			animated = 0;
+	}
+	double t_frames = since_boot();
+
+	/* Waits here until the kernel has the panel powered up */
 	int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
 	if (fd < 0) {
 		perror("splash: /dev/dri/card0");
 		return 1;
 	}
+	double t_open = since_boot();
+
+	/*
+	 * Two buffers of the frames' own size, and the first frame into the
+	 * first. The panel's size isn't asked for yet, so if it turns out not
+	 * to be the frames', this is let go below.
+	 */
+	struct buffer buf[2];
+	uint32_t pitch = 0;
+	uint64_t size = 0;
+	uint32_t *pixels = NULL;
+	animated = animated &&
+		   picture_create(fd, frame_w, frame_h, buf, &pitch, &size, &pixels) == 0;
+	if (animated) {
+		for (uint32_t y = 0; y < frame_h; y++)
+			memcpy(buf[0].map + (size_t)y * (pitch / 4), first + (size_t)y * frame_w,
+			       (size_t)frame_w * 4);
+	}
+	free(first);
 
 	drmModeRes *res = drmModeGetResources(fd);
 	drmModeConnector *conn = NULL;
@@ -210,31 +280,24 @@ int main(void)
 	drmModeModeInfo mode = conn->modes[0];
 	uint32_t crtc = res->crtcs[0];
 
-	struct buffer buf[2];
-	uint32_t pitch;
-	uint64_t size;
-	if (buffer_create(fd, &mode, &buf[0], &pitch, &size) ||
-	    buffer_create(fd, &mode, &buf[1], &pitch, &size)) {
-		perror("splash: buffers");
-		return 1;
-	}
-	uint32_t *pixels = malloc(size);
-	if (!pixels) {
-		perror("splash: memory");
-		return 1;
-	}
-
 	/* The frames, or the plain boot color if they are missing or do not fit
 	 * the panel: a picture either way. */
-	int animated = frames_open() == 0 &&
-		       frame_w == mode.hdisplay && frame_h == mode.vdisplay;
-	if (animated) {
-		frame_decode(0, pixels, pitch / 4);
-	} else {
+	if (animated && (frame_w != mode.hdisplay || frame_h != mode.vdisplay)) {
+		buffer_destroy(fd, &buf[0], size);
+		buffer_destroy(fd, &buf[1], size);
+		free(pixels);
+		animated = 0;
+	}
+	if (!animated) {
+		if (picture_create(fd, mode.hdisplay, mode.vdisplay, buf, &pitch, &size,
+				   &pixels)) {
+			perror("splash: buffers");
+			return 1;
+		}
 		for (uint64_t i = 0; i < size / 4; i++) pixels[i] = BACKGROUND;
 		frame_count = 1;
+		memcpy(buf[0].map, pixels, size);
 	}
-	memcpy(buf[0].map, pixels, size);
 
 	double started = since_boot();
 	if (drmModeSetCrtc(fd, crtc, buf[0].fb, 0, 0, &conn->connector_id, 1, &mode)) {
@@ -242,9 +305,12 @@ int main(void)
 		return 1;
 	}
 	double lit = since_boot();
-	char line[128];
+	char line[160];
 	snprintf(line, sizeof(line), "splash: panel lit at %.3f s, the mode-set took %.0f ms\n",
 		 lit, (lit - started) * 1000);
+	log_to_kernel(line);
+	snprintf(line, sizeof(line), "splash: started at %.3f s, frames ready %.3f, "
+		 "display opened %.3f\n", t_main, t_frames, t_open);
 	log_to_kernel(line);
 
 	/* After the first frame, not before: see gamma_set */
