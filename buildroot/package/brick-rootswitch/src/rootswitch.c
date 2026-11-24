@@ -264,6 +264,25 @@ int main(void)
 			pause();
 	}
 	say("the root is mounted, starting init");
+	/*
+	 * The splash from here, beside init and not from its inittab: init is
+	 * busybox and its first line a shell script, 0.8 MB to come off the
+	 * card and start twice before the splash ran, about 50 ms with the
+	 * panel already lit. It becomes init's child when this turns into
+	 * init, as if init had started it.
+	 */
+	if (fork() == 0) {
+		fd = open("/dev/null", O_RDWR);
+		if (fd >= 0) {
+			dup2(fd, 0);
+			dup2(fd, 1);
+			dup2(fd, 2);
+			if (fd > 2)
+				close(fd);
+		}
+		execl("/usr/bin/splash", "splash", (char *)NULL);
+		_exit(1);
+	}
 	execl("/sbin/init", "init", (char *)NULL);
 	say("no /sbin/init on the root partition");
 	for (;;)

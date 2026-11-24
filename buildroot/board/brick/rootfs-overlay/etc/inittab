@@ -1,12 +1,13 @@
 # The Brick's inittab, after the Pixel 2's TortOS one
-# (board/tortos/rootfs-overlay/etc/inittab), line for line: the splash first,
-# the mounts, then the Brick's hardware (what the Pixel's kernel and daemons
-# do), the card's games partition, and TortOS, then the USB cable's bring-up
-# network. No remount of / (rootswitch mounts it), no swap, no getty (nothing
-# on screen would show it), and no rcS: the S scripts Buildroot's packages
-# install (syslogd, network, a second telnetd, ...) are not the Brick's start.
+# (board/tortos/rootfs-overlay/etc/inittab), line for line, but for the
+# splash: the mounts, then the Brick's hardware (what the Pixel's kernel and
+# daemons do), the card's games partition, and TortOS, then the USB cable's
+# bring-up network. The splash is running before this is read: rootswitch
+# starts it as it starts init. No remount of / (rootswitch mounts it), no
+# swap, no getty (nothing on screen would show it), and no rcS: the S scripts
+# Buildroot's packages install (syslogd, network, a second telnetd, ...) are
+# not the Brick's start.
 
-::sysinit:/etc/init.d/splash start
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mkdir -p /dev/pts /dev/shm
 ::sysinit:/bin/mount -a
