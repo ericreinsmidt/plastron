@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 01:00:00 -0500
+Subject: [PATCH] The panel's power-up says when each step ends: a line in the
+ kernel log at each power on, when the commands are sent, when the display
+ controller is on and when the backlight is, so a boot's log shows where the
+ panel's time goes
+
+---
+ drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c b/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c
+--- a/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c
+@@ -565,6 +565,7 @@
+ {
+ 	sunxi_lcd_tcon_enable(sel);
+ 	sunxi_lcd_delay_ms(found && found->quick && !slow ? 20 : 50);
++	pr_info("brick panel: controller on\n");
+ }
+ 
+ static s32 LCD_open_flow(u32 sel)
+@@ -594,6 +595,7 @@
+ {
+ 	bool quick = !slow && (!found || found->quick);
+ 
++	pr_info("brick panel: power on\n");
+ 	sunxi_lcd_power_enable(sel, 0);
+ 	sunxi_lcd_delay_ms(10);
+ 	sunxi_lcd_power_enable(sel, 1);
+@@ -623,6 +625,7 @@
+ {
+ 	sunxi_lcd_pwm_enable(sel);
+ 	sunxi_lcd_backlight_enable(sel);
++	pr_info("brick panel: backlight on\n");
+ }
+ 
+ static void LCD_bl_close(u32 sel)
+@@ -723,6 +726,7 @@
+ 	}
+ 	/* TrimUI's 60 ms before the display controller starts, 10 on a quick panel */
+ 	sunxi_lcd_delay_ms(found->quick && !slow ? 10 : 60);
++	pr_info("brick panel: commands sent\n");
+ }
+ 
+ static void LCD_panel_exit(u32 sel)

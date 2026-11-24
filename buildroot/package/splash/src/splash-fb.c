@@ -179,6 +179,7 @@ int main(void)
 {
 	/* First: SIGUSR1 left at its default would end this */
 	struct sigaction on = { .sa_handler = on_tortos };
+	double t_main = since_boot();
 	sigemptyset(&on.sa_mask);
 	sigaction(SIGUSR1, &on, NULL);
 
@@ -191,6 +192,7 @@ int main(void)
 		perror("splash: /dev/fb0");
 		return 1;
 	}
+	double t_fb = since_boot();
 	uint32_t pages = var.yres_virtual / var.yres;
 	if (pages < 2) {
 		fprintf(stderr, "splash: the framebuffer has no spare page\n");
@@ -219,7 +221,9 @@ int main(void)
 		for (size_t i = 0; i < size / 4; i++) pixels[i] = BACKGROUND;
 		frame_count = 1;
 	}
+	double t_frames = since_boot();
 	memcpy(page, pixels, size);
+	double t_copied = since_boot();
 	var.xoffset = 0;
 	var.yoffset = yoffset;
 	if (ioctl(fd, FBIOPAN_DISPLAY, &var)) {
@@ -229,6 +233,9 @@ int main(void)
 	double first = since_boot();
 	char line[256];
 	snprintf(line, sizeof(line), "splash: first frame at %.3f s\n", first);
+	log_to_kernel(line);
+	snprintf(line, sizeof(line), "splash: started at %.3f s, framebuffer opened %.3f, "
+		 "frames ready %.3f, copied %.3f\n", t_main, t_fb, t_frames, t_copied);
 	log_to_kernel(line);
 
 	/*
