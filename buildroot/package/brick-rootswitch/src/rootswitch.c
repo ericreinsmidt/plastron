@@ -29,6 +29,8 @@
 #define ROOT_LABEL "plastron-root"
 #define GAMES_LABEL "tortos"
 #define BOOT_LABEL "boot"
+#define GAMES "/mnt/SDCARD"
+#define GAMES_MOUNTING "/dev/games-mounting"
 #define UPDATE "/games/.dev/root-update.squashfs"
 #define MARKER "/boot/root-update"
 #define CHUNK (1024 * 1024)
@@ -183,6 +185,22 @@ static void root_update(const char *device)
 }
 
 /* rootupdate=1 on the kernel's command line, from the boot script */
+/*
+ * Whether an exFAT partition was unmounted cleanly: bit 1 of VolumeFlags
+ * (byte 106 of its boot sector) is clear, as init.d/datapart reads it.
+ */
+static int games_clean(const char *device)
+{
+	unsigned char flags;
+	int fd = open(device, O_RDONLY), clean;
+
+	if (fd < 0)
+		return 0;
+	clean = pread(fd, &flags, 1, 106) == 1 && !(flags & 2);
+	close(fd);
+	return clean;
+}
+
 static int update_asked(void)
 {
 	char cmdline[1024];
@@ -206,8 +224,8 @@ static int update_asked(void)
 
 int main(void)
 {
-	char device[300];
-	int i, fd;
+	char device[300], games[300];
+	int i, fd, have_games;
 
 	mkdir("/dev", 0755);
 	mkdir("/sys", 0755);
@@ -246,6 +264,7 @@ int main(void)
 	}
 	if (update_asked())
 		root_update(device);
+	have_games = find_partition(GAMES_LABEL, games, sizeof games);
 	umount("/sys");
 	/* squashfs, read-only: half the bytes to read, the boot's files packed
 	 * together at its front (board/brick/squashfs-sort.txt) */
@@ -282,6 +301,26 @@ int main(void)
 		}
 		execl("/usr/bin/splash", "splash", (char *)NULL);
 		_exit(1);
+	}
+	/*
+	 * The card's games partition from here too, beside init: mounting it
+	 * takes about 45 ms, and init.d/datapart, which did it, comes only
+	 * after init's first lines and the Brick's hardware, with TortOS
+	 * waiting behind it. GAMES_MOUNTING is there until this has finished,
+	 * mounted or not, and datapart waits for it to go. Only a partition
+	 * that is there and was unmounted cleanly: a card's first boot, and
+	 * the check after a power loss, are datapart's, as before.
+	 */
+	fd = open(GAMES_MOUNTING, O_WRONLY | O_CREAT, 0644);
+	if (fd >= 0) {
+		close(fd);
+		if (fork() == 0) {
+			if (have_games && games_clean(games) &&
+			    mount(games, GAMES, "exfat", MS_NOATIME, NULL) == 0)
+				say("the games partition is mounted");
+			unlink(GAMES_MOUNTING);
+			_exit(0);
+		}
 	}
 	execl("/sbin/init", "init", (char *)NULL);
 	say("no /sbin/init on the root partition");

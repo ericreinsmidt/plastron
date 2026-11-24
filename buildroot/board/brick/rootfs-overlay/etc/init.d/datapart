@@ -76,16 +76,40 @@ games_create() {
 	echo ${card}p$nr
 }
 
+# Whether the card's games partition is mounted, with the shell's own read
+mounted() {
+	while read -r device point rest; do
+		[ "$point" = $SDCARD ] && return 0
+	done < /proc/mounts
+	return 1
+}
+
 start() {
-	mkdir -p $SDCARD
-	games=$(part tortos)
-	if [ -z "$games" ]; then
-		clock_once
-		games=$(games_create)
+	# rootswitch mounts a games partition that was unmounted cleanly, beside
+	# init, and /dev/games-mounting is there until it has finished. Then
+	# only the seed is left to do here; a card's first boot and the check
+	# after a power loss go on as they did. A second at most: past that
+	# something is wrong with it, and the mount below says what
+	n=0
+	while [ -e /dev/games-mounting ] && [ $n -lt 200 ]; do
+		usleep 5000
+		n=$((n + 1))
+	done
+	if mounted; then
+		games=mounted
+	else
+		mkdir -p $SDCARD
+		games=$(part tortos)
+		if [ -z "$games" ]; then
+			clock_once
+			games=$(games_create)
+		fi
+		if [ -n "$games" ]; then
+			repair $games
+			mount -t exfat -o noatime $games $SDCARD
+		fi
 	fi
 	if [ -n "$games" ]; then
-		repair $games
-		mount -t exfat -o noatime $games $SDCARD
 		[ -f /tmp/games-new ] && touch $SDCARD/.metadata_never_index
 		# The kernel's random numbers ready at once, as on the Pixel: last
 		# boot's seed from the card, and a fresh one written for the next.
@@ -97,7 +121,7 @@ start() {
 		# power loss, waits once. In the background: seedrng credits the
 		# seed at once, then writes the next and forces it onto the card,
 		# and TortOS needn't wait for that
-		mkdir -p $SDCARD/.plastron/seedrng
+		[ -d $SDCARD/.plastron/seedrng ] || mkdir -p $SDCARD/.plastron/seedrng
 		seedrng -d $SDCARD/.plastron/seedrng > /dev/null 2>&1 &
 	fi
 	mark card
