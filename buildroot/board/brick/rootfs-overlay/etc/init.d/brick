@@ -5,11 +5,12 @@
 # watchdog, the CPU governor for the boot, the GPU's modules, the pad's, and
 # the mute switch's pin. The kernel modules and the system's own tools are in
 # the root (/usr/lib/brick). Each step's time since the kernel started goes to
-# /tmp/boot-times.
+# /tmp/boot-times, read with the shell's own read: a program started for it
+# (cut) cost about 5 ms a mark, on the way to TortOS.
 
 L=/usr/lib/brick
 
-mark() { echo "$(cut -d' ' -f1 /proc/uptime) $1" >> /tmp/boot-times; }
+mark() { read -r up rest < /proc/uptime; echo "$up $1" >> /tmp/boot-times; }
 
 start() {
 	# The card read ahead 2 MB at a time rather than 128 KB, first, before
@@ -81,7 +82,7 @@ start() {
 	) &
 
 	# The time before the kernel, from the timer that counts from reset
-	[ -x $L/sincereset ] && $L/sincereset >> /tmp/boot-times
+	[ -x $L/sincereset ] && $L/sincereset >> /tmp/boot-times &
 
 	# The pad, after the volume keys, power key and jack, which keep event0-2:
 	# before TortOS, as Diatom opens it the moment it starts

@@ -15,7 +15,7 @@
 # carries the developer's key. A release carries no key and no dropbear
 # start script (post-build.sh), so nothing listens.
 
-mark() { echo "$(cut -d' ' -f1 /proc/uptime) $1" >> /tmp/boot-times; }
+mark() { read -r up rest < /proc/uptime; echo "$up $1" >> /tmp/boot-times; }
 
 # The kernel never tells the USB controller the cable went (it takes the cable
 # as always present), so the link stayed up, as if a computer were still on

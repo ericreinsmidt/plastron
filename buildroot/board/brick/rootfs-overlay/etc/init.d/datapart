@@ -10,7 +10,7 @@ SDCARD=/mnt/SDCARD
 # When this system was built, in seconds: set by board/brick/post-build.sh
 BUILT=0
 
-mark() { echo "$(cut -d' ' -f1 /proc/uptime) $1" >> /tmp/boot-times; }
+mark() { read -r up rest < /proc/uptime; echo "$up $1" >> /tmp/boot-times; }
 
 # A Brick that ran TrimUI's firmware has its clock in 2076: that firmware kept
 # the RTC's year from another base (2026 as 56), which this kernel reads as
