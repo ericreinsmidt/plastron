@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 23:00:00 -0500
+Subject: [PATCH] The panel is asked which it is once, not at every boot: a
+ jd9168's answer is kept in the RTC's general purpose register 5, which holds
+ it through a power-off while the battery is connected, and a boot that finds
+ it there powers the panel up once and sends its commands, without the
+ power-up that only reads the ID. Any other panel is asked every time, as
+ before
+
+---
+ drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c | 56 ++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c b/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c
+--- a/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c
++++ b/drivers/video/fbdev/sunxi/disp2/disp/lcd/brick_panel.c
+@@ -26,6 +26,7 @@
+  * DELAY is a wait in milliseconds, END ends the table. The same two markers
+  * TrimUI's tables use.
+  */
++#include <linux/io.h>
+ #include "brick_panel.h"
+ #include "panels.h"
+ 
+@@ -687,12 +688,60 @@
+ 	return NULL;
+ }
+ 
++/*
++ * The panel this Brick answered with, kept in the Brick itself so it is asked
++ * once and not at every boot: the RTC's general purpose register 5, which
++ * holds its value while the battery is connected, through a power-off (GP0
++ * and GP3 are set before Linux, GP6 is the kernel's restart flag). "PNL" and
++ * the panel's place in brick_panels, from 1. Only a panel that has lit from
++ * one power-up on a Brick (quick) is kept or taken from there; any other is
++ * asked every time, as before.
++ */
++#define PANEL_KEPT	0x07000114
++#define PANEL_KEPT_TAG	0x504e4c00
++
++static const struct brick_panel *kept_panel(void)
++{
++	void __iomem *reg = ioremap(PANEL_KEPT, 4);
++	u32 value, place;
++
++	if (!reg)
++		return NULL;
++	value = readl(reg);
++	iounmap(reg);
++	place = value & 0xff;
++	if ((value & ~0xffu) != PANEL_KEPT_TAG || place < 1 ||
++	    place > ARRAY_SIZE(brick_panels) || !brick_panels[place - 1].quick)
++		return NULL;
++	return &brick_panels[place - 1];
++}
++
++static void keep_panel(const struct brick_panel *panel)
++{
++	void __iomem *reg;
++
++	if (!panel->quick)
++		return;
++	reg = ioremap(PANEL_KEPT, 4);
++	if (!reg)
++		return;
++	writel(PANEL_KEPT_TAG | (panel - brick_panels + 1), reg);
++	iounmap(reg);
++}
++
+ static void LCD_panel_init(u32 sel)
+ {
+ 	const u8 *p;
+ 
+ 	sunxi_lcd_dsi_clk_enable(sel);
+ 	if (!found) {
++		/* Known from an earlier boot: this power-up is the only one */
++		found = kept_panel();
++		if (found)
++			pr_info("brick panel: %s, as this Brick answered before\n",
++				found->name);
++	}
++	if (!found) {
+ 		found = identify(sel);
+ 		if (!found) {
+ 			/* The shorter waits too short for it, perhaps */
+@@ -702,10 +751,12 @@
+ 			sunxi_lcd_dsi_clk_enable(sel);
+ 			found = identify(sel);
+ 		}
+-		if (found)
++		if (found) {
+ 			pr_info("brick panel: %s%s\n", found->name,
+ 				slow ? ", with TrimUI's waits" : "");
+-		else {
++			if (!slow)
++				keep_panel(found);
++		} else {
+ 			pr_info("brick panel: unknown, sending jd9168's\n");
+ 			found = &brick_panels[0];
+ 		}
