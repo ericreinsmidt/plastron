@@ -223,9 +223,22 @@ int main(void)
 			close(fd);
 	}
 
+	say("started");
+	/*
+	 * RCU grace periods expedited from here, as the kernel had them until
+	 * it started this (RCU_EXPEDITE_BOOT): mounting the root waits for
+	 * some, about 50 ms of it at the normal pace. init.d/brick sets it
+	 * again, as it did, for a root that came some other way.
+	 */
+	fd = open("/sys/kernel/rcu_expedited", O_WRONLY);
+	if (fd >= 0) {
+		write(fd, "1", 1);
+		close(fd);
+	}
 	/* The card is probed alongside the rest of the boot: up to 3 s */
 	for (i = 0; i < 600 && !find_partition(ROOT_LABEL, device, sizeof device); i++)
 		usleep(5000);
+	say("the root partition is there");
 	if (i == 600) {
 		say("no partition named " ROOT_LABEL);
 		for (;;)
@@ -250,6 +263,7 @@ int main(void)
 		for (;;)
 			pause();
 	}
+	say("the root is mounted, starting init");
 	execl("/sbin/init", "init", (char *)NULL);
 	say("no /sbin/init on the root partition");
 	for (;;)
