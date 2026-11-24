@@ -19,6 +19,18 @@ start() {
 	# 310, and TortOS's start 40-90 ms quicker; 4096 was no better
 	# (measured 2026-10-18, three cold boots each at 512, 1024, 2048, 4096).
 	echo 2048 > /sys/block/mmcblk0/queue/read_ahead_kb
+	# What TortOS loads before its first frame, read into memory now, in
+	# the background, beside everything below: its libraries and the GPU's
+	# firmware, 11.5 MB of the root. TortOS and the GPU's driver then find
+	# them there, where each waited on the card for its own as it got to it
+	cat /lib/libc.so.6 /lib/libm.so.6 /lib/libgcc_s.so.1 \
+		/usr/lib/libSDL2-2.0.so.0 /usr/lib/libSDL2_image-2.0.so.0 \
+		/usr/lib/libSDL2_ttf-2.0.so.0 /usr/lib/libpng16.so.16 \
+		/usr/lib/libfreetype.so.6 /usr/lib/libz.so.1 /usr/lib/libasound.so.2 \
+		/usr/lib/libEGL.so /usr/lib/libGLESv2.so /usr/lib/libIMGegl.so \
+		/usr/lib/libsrv_um.so /usr/lib/libusc.so /usr/lib/libglslcompiler.so \
+		/usr/lib/libpvrNULL_WSEGL.so /lib/firmware/rgx.fw.* \
+		> /dev/null 2>&1 &
 	# RCU grace periods expedited, as the kernel had them until now
 	# (RCU_EXPEDITE_BOOT): closing an input device waits for one, about
 	# 40 ms at the normal pace, and SDL's joystick setup closes each of the
