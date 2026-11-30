@@ -28,6 +28,14 @@ mark() { read -r up rest < /proc/uptime; echo "$up $1" >> /tmp/boot-times; }
 cable_watch() {
 	u=/sys/class/udc/$udc/soft_connect
 	read was < /sys/class/power_supply/axp2202-usb/online
+	# Started with no cable in, the controller has the bus all the same: it
+	# takes it as it binds. Let go of it, so the first cable finds what a
+	# later one does. Left holding it, the "connect" below came on top of a
+	# controller already connected, as the computer was setting the link
+	# up, and that wedges the link's data both ways: the computer sees the
+	# Brick and never gets an address from it, until the cable is pulled
+	# and put back
+	[ "$was" = 1 ] || echo disconnect > $u
 	while :; do
 		sleep 1
 		read now < /sys/class/power_supply/axp2202-usb/online
