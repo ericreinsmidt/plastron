@@ -27,6 +27,9 @@ null::sysinit:/bin/ln -sf /proc/self/fd/2 /dev/stderr
 # itself with the updater, which writes the new system and restarts
 ::restart:/usr/sbin/tortos-update
 
+# The USB port a host while a USB-C DAC is in it, a device otherwise
+::respawn:/usr/sbin/usbrole
+
 # TortOS and Diatom first (Diatom saves the running game on SIGTERM), then
 # everything else, then the card, then the root read-only, so the next boot
 # has no journal to replay

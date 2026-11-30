@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Subject: [PATCH] The AXP2202 says when a USB-C DAC is in the port, and guards
+ the 5 V: its charger driver takes the chip's Type-C insert and remove
+ interrupts, which nothing asked for, and keeps an extcon whose USB-HOST
+ cable is there while the Type-C state says a sink is attached and nothing
+ powers the port, for plastron's usbrole to switch the host side by, as on
+ the GKD Pixel 2. The drivevbus regulator refuses to turn on unless the same
+ holds, both of its switches go off when anything is pulled out and at
+ shutdown, and CONFIG_EXTCON is on for it
+
+---
+--- a/drivers/power/supply/axp2202_charger.c
++++ b/drivers/power/supply/axp2202_charger.c
+@@ -26,6 +26,7 @@
+ #include <linux/kthread.h>
+ #include <linux/freezer.h>
+ #include <linux/err.h>
++#include <linux/extcon.h>
+ #include "linux/mfd/axp2101.h"
+ 
+ #define AXP2202_VBAT_MAX        (8000)
+@@ -996,10 +997,66 @@
+ 		pr_debug("interrupt:others");
+ 		break;
+ 	}
++
++	return IRQ_HANDLED;
++}
++
++/*
++ * What is in the USB port, for whoever switches its host side: an extcon
++ * whose USB-HOST cable is there while something that wants power is, a
++ * USB-C DAC. The chip's Type-C side says so: its state (CC_STAT0's low
++ * nibble) is 6 with nothing powering the port (COMM_STAT0 bit 5, VBUS good,
++ * clear); a computer or a charger reads 3 with VBUS good. Its Type-C
++ * interrupts come once the state has settled, about half a second after a
++ * plug goes in. The same test guards the 5 V itself (axp2101-regulator.c),
++ * and whatever is pulled out, both of its switches go off here, whether or
++ * not anyone was listening.
++ */
++static const unsigned int axp2202_port_cables[] = {
++	EXTCON_USB_HOST,
++	EXTCON_NONE,
++};
++
++static struct extcon_dev *axp2202_port;
++
++static bool axp2202_port_wants_power(struct regmap *regmap)
++{
++	unsigned int cc, stat;
++
++	if (regmap_read(regmap, AXP2202_CC_STAT0, &cc) ||
++	    regmap_read(regmap, AXP2202_COMM_STAT0, &stat))
++		return false;
++	return (cc & 0x0f) == 6 && !(stat & BIT(5));
++}
++
++static void axp2202_port_power_off(struct regmap *regmap)
++{
++	regmap_update_bits(regmap, AXP2202_RBFET_CTRL, BIT(0), 0);
++	regmap_update_bits(regmap, AXP2202_MODULE_EN, BIT(4), 0);
++}
++
++static void axp2202_port_say(struct axp2202_device_info *di, bool wants_power)
++{
++	if (!wants_power)
++		axp2202_port_power_off(di->regmap);
++	if (axp2202_port)
++		extcon_set_state_sync(axp2202_port, EXTCON_USB_HOST, wants_power);
++}
+ 
++static irqreturn_t axp2202_irq_handler_typec_in(int irq, void *data)
++{
++	struct axp2202_device_info *di = data;
++
++	axp2202_port_say(di, axp2202_port_wants_power(di->regmap));
+ 	return IRQ_HANDLED;
+ }
+ 
++static irqreturn_t axp2202_irq_handler_typec_out(int irq, void *data)
++{
++	axp2202_port_say(data, false);
++	return IRQ_HANDLED;
++}
++
+ enum axp2202_virq_index {
+ 	AXP2202_VIRQ_USB_IN,
+ 	AXP2202_VIRQ_USB_OUT,
+@@ -1013,6 +1070,8 @@
+ 	AXP2202_VIRQ_BAT_OVTEMP_WORK,
+ 	AXP2202_VIRQ_BAT_UNTEMP_CHG,
+ 	AXP2202_VIRQ_BAT_OVTEMP_CHG,
++	AXP2202_VIRQ_TYPEC_IN,
++	AXP2202_VIRQ_TYPEC_OUT,
+ 
+ 	AXP2202_VIRQ_MAX_VIRQ,
+ };
+@@ -1040,6 +1099,10 @@
+ 					  axp2202_irq_handler_thread },
+ 	[AXP2202_VIRQ_BAT_OVTEMP_CHG] = { "battery_over_temp_chg",
+ 					  axp2202_irq_handler_thread },
++	[AXP2202_VIRQ_TYPEC_IN] = { "type-c_insert",
++				    axp2202_irq_handler_typec_in },
++	[AXP2202_VIRQ_TYPEC_OUT] = { "type-c_remove",
++				     axp2202_irq_handler_typec_out },
+ };
+ 
+ static void axp2202_charger_sysconfig(struct axp2202_device_info *di)
+@@ -1425,6 +1488,14 @@
+ 	if (ret < 0) {
+ 		dev_err(di->dev, "axp210x register battery dev fail!\n");
+ 		goto err;
++	}
++
++	/* Before its interrupts can come. Without it the port stays a device */
++	axp2202_port = devm_extcon_dev_allocate(&pdev->dev, axp2202_port_cables);
++	if (IS_ERR(axp2202_port) ||
++	    devm_extcon_dev_register(&pdev->dev, axp2202_port)) {
++		dev_err(&pdev->dev, "no extcon for the USB port\n");
++		axp2202_port = NULL;
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(axp_charger_irq); i++) {
+@@ -1454,6 +1525,8 @@
+ 			axp_charger_irq[i].name, irq, ret);
+ 	}
+ 	platform_set_drvdata(pdev, di);
++	/* What was plugged in before this started */
++	axp2202_port_say(di, axp2202_port_wants_power(di->regmap));
+ 	INIT_DELAYED_WORK(&di->bat_chk, battery_chk_online);
+ 	schedule_delayed_work(&di->bat_chk, msecs_to_jiffies(500));
+ 
+@@ -1545,7 +1618,8 @@
+ 	struct axp2202_device_info *di = platform_get_drvdata(p);
+ 
+ 	axp2202_icchg_set(di, di->dts_info.pmu_shutdown_chgcur);
+-
++	/* No 5 V out of the port of a Brick that is off */
++	axp2202_port_power_off(di->regmap);
+ }
+ 
+ static int axp2202_suspend(struct platform_device *p, pm_message_t state)
+--- a/drivers/regulator/axp2101-regulator.c
++++ b/drivers/regulator/axp2101-regulator.c
+@@ -860,9 +860,26 @@
+ 
+ static int axp2202_drivevbus_enable(struct regulator_dev *rdev)
+ {
+-	unsigned int type;
++	unsigned int type, cc, stat;
+ 	int ret;
+ 
++	/*
++	 * Only into something that wants power: the Type-C state says a sink
++	 * is attached (CC_STAT0's low nibble 6) and nothing is powering the
++	 * port (COMM_STAT0 bit 5, VBUS good, clear), as axp2202_charger.c
++	 * tests it. Never into a computer or a charger, whoever asks.
++	 */
++	ret = regmap_read(rdev->regmap, AXP2202_CC_STAT0, &cc);
++	if (!ret)
++		ret = regmap_read(rdev->regmap, AXP2202_COMM_STAT0, &stat);
++	if (ret)
++		return ret;
++	if ((cc & 0x0f) != 6 || (stat & BIT(5))) {
++		dev_warn(&rdev->dev, "no 5 V out: nothing in the port wants it (CC %02x, status %02x)\n",
++			 cc, stat);
++		return -EPERM;
++	}
++
+ 	ret = regmap_read(rdev->regmap, AXP2202_VBUS_TYPE, &type);
+ 	if (ret)
+ 		return ret;
+--- a/arch/arm64/configs/brick_defconfig
++++ b/arch/arm64/configs/brick_defconfig
+@@ -226,6 +226,7 @@
+ CONFIG_USB_CONFIGFS_UEVENT=y
+ CONFIG_USB_SUNXI_USB=y
+ CONFIG_USB_SUNXI_USB_ADB=y
++CONFIG_EXTCON=y
+ CONFIG_MMC=y
+ CONFIG_MMC_SUNXI=y
+ CONFIG_NEW_LEDS=y

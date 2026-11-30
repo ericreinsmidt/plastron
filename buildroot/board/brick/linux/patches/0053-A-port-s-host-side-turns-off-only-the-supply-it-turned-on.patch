@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Subject: [PATCH] A USB port's host side turns off only the VBUS supply it
+ turned on: the supply's refusal was logged and forgotten, and stopping the
+ controller then disabled a regulator that was never enabled, which the
+ regulator core answers with a warning and a stack trace. The AXP2202's
+ refuses unless something in the port wants power, so asking for the host
+ side with a computer in the port did it
+
+---
+--- a/drivers/usb/host/sunxi_hci.c
++++ b/drivers/usb/host/sunxi_hci.c
+@@ -1026,6 +1026,11 @@
+ #endif
+ }
+ EXPORT_SYMBOL(sunxi_set_host_vbus);
++
++#if defined(CONFIG_SUNXI_REGULATOR_DT)
++/* Whether each port's VBUS supply came on when it was last asked to */
++static bool hci_vbus_supplied[4];
++#endif
+ 
+ static void __sunxi_set_vbus(struct sunxi_hci_hcd *sunxi_hci, int is_on)
+ {
+@@ -1081,12 +1086,21 @@
+ 
+ #if defined(CONFIG_SUNXI_REGULATOR_DT)
+ 	if (sunxi_hci->supply) {
++		/*
++		 * Off only what came on: the supply may refuse (the AXP2202's
++		 * does unless something in the port wants power), and turning
++		 * off one that never came on is an unbalanced disable, a
++		 * warning and a stack trace from the regulator core.
++		 */
+ 		if (is_on) {
+ 			ret = regulator_enable(sunxi_hci->supply);
+ 			if (ret)
+ 				DMSG_PANIC("ERR: %s regulator enable failed\n",
+ 					sunxi_hci->hci_name);
+-		} else {
++			else
++				hci_vbus_supplied[sunxi_hci->usbc_no & 3] = true;
++		} else if (hci_vbus_supplied[sunxi_hci->usbc_no & 3]) {
++			hci_vbus_supplied[sunxi_hci->usbc_no & 3] = false;
+ 			ret = regulator_disable(sunxi_hci->supply);
+ 			if (ret)
+ 				DMSG_PANIC("ERR: %s regulator force disable failed\n",

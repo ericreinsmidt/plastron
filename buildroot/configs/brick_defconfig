@@ -47,6 +47,7 @@ BR2_PACKAGE_SPLASH=y
 # /usr/lib/brick, where /etc/init.d/brick loads and runs them
 BR2_PACKAGE_BRICK_KMODS=y
 BR2_PACKAGE_BRICK_TOOLS=y
+BR2_PACKAGE_USBROLE=y
 BR2_PACKAGE_SDL2=y
 BR2_PACKAGE_SDL2_OPENGLES=y
 

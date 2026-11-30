@@ -15,6 +15,15 @@
  * power while a computer or a charger is powering it, which ROCKNIX warns can
  * damage the board.
  *
+ * The TrimUI Brick's port is the same two things, told apart by its power
+ * chip, whose driver keeps the same USB-HOST cable (kernel patch 0052). Its
+ * kernel has no role switch: the port's two host controllers each have a
+ * switch of their own, and their drivers and USB sound's are modules that a
+ * boot without a DAC never loads, so here they are loaded by name, in order,
+ * the first time a DAC goes in. The kernel itself keeps the port's 5 V from
+ * anything that isn't asking for it, and turns it off when the plug comes
+ * out, whatever this does.
+ *
  * And when a DAC's sound card appears, it turns the DAC's own playback volume
  * to full: the volume the player moves is a software one in front of it
  * (asound.conf's pcm.usb), the same for every DAC.
@@ -35,11 +44,18 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 /* Room for a directory name of the most a name can be, 255 */
 static char host_state[320];   /* the USB-HOST cable's state file */
 static char role_file[320];    /* the role switch */
+
+/* The Brick: its host controllers' switches, and the modules behind them */
+#define BRICK_EHCI "/sys/devices/platform/soc/5101000.ehci0-controller"
+#define BRICK_OHCI "/sys/devices/platform/soc/5101000.ohci0-controller"
+#define BRICK_MODULES "/usr/lib/brick"
+static int brick;
 
 static void log_to_kernel(const char *text)
 {
@@ -82,7 +98,8 @@ static int find_files(void)
 				         e->d_name, i);
 				if (read_line(path, name, sizeof name) < 0)
 					break;
-				if (strcmp(name, "USB-HOST"))
+				/* "USB_HOST" to the Brick's Linux 4.9 */
+				if (strcmp(name, "USB-HOST") && strcmp(name, "USB_HOST"))
 					continue;
 				snprintf(host_state, sizeof host_state,
 				         "/sys/class/extcon/%s/cable.%d/state", e->d_name, i);
@@ -100,7 +117,61 @@ static int find_files(void)
 		}
 		closedir(d);
 	}
-	return host_state[0] && role_file[0] ? 0 : -1;
+	brick = !role_file[0] && access(BRICK_EHCI, F_OK) == 0;
+	return host_state[0] && (role_file[0] || brick) ? 0 : -1;
+}
+
+/* One of the Brick's modules, by its file. Already loaded is fine. */
+static void brick_load(const char *name)
+{
+	char path[128];
+	int fd;
+
+	snprintf(path, sizeof path, BRICK_MODULES "/%s.ko", name);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	syscall(SYS_finit_module, fd, "", 0);
+	close(fd);
+}
+
+static void brick_switch(const char *file, const char *value)
+{
+	int fd = open(file, O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return;
+	if (write(fd, value, 1) < 0) { /* the kernel's log says why */ }
+	close(fd);
+}
+
+/* The Brick's host side on or off. Its switch reads "ehci:0, probe:1" while
+ * the controller runs, and isn't there before its module is loaded. */
+static void brick_follow(int want_host)
+{
+	char now[64] = "";
+	int is_host;
+
+	read_line(BRICK_EHCI "/ehci_enable", now, sizeof now);
+	is_host = strstr(now, "probe:1") != NULL;
+	if (want_host == is_host)
+		return;
+	if (want_host) {
+		static const char *const modules[] = {
+			"sunxi_hci", "ehci-hcd", "ohci-hcd", "snd-hwdep",
+			"snd-rawmidi", "snd-usbmidi-lib", "snd-usb-audio",
+		};
+
+		for (unsigned int i = 0; i < sizeof modules / sizeof *modules; i++)
+			brick_load(modules[i]);
+		brick_switch(BRICK_EHCI "/ehci_enable", "1");
+		brick_switch(BRICK_OHCI "/ohci_enable", "1");
+		log_to_kernel("usbrole: host, something plugged in wants power\n");
+	} else {
+		brick_switch(BRICK_OHCI "/ohci_enable", "0");
+		brick_switch(BRICK_EHCI "/ehci_enable", "0");
+		log_to_kernel("usbrole: device, nothing plugged in wants power\n");
+	}
 }
 
 static void follow_pin(void)
@@ -109,6 +180,11 @@ static void follow_pin(void)
 	const char *want;
 	int fd;
 
+	if (brick) {
+		if (read_line(host_state, state, sizeof state) == 0)
+			brick_follow(!strcmp(state, "1"));
+		return;
+	}
 	if (read_line(host_state, state, sizeof state) < 0 ||
 	    read_line(role_file, role, sizeof role) < 0)
 		return;
@@ -221,7 +297,7 @@ int main(void)
 
 	signal(SIGCHLD, SIG_IGN);
 	follow_pin();
-	/* A DAC already in, if init restarted us. Card 0 is the RK817. */
+	/* A DAC already in, if init restarted us. Card 0 is the device's own. */
 	for (int card = 1; card < 8; card++)
 		dac_full(card);
 	load_present();
