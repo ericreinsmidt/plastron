@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Subject: [PATCH] The USB host side and USB sound as modules, for a USB-C DAC:
+ EHCI and OHCI with Allwinner's glue for the port's host controllers
+ (ehci-hcd, ohci-hcd, sunxi_hci) and snd-usb-audio with what it selects.
+ Modules, so a boot without a DAC loads none of it. Patch 0019 took the host
+ side out, built in. Allwinner's glue was never built apart from EHCI and
+ OHCI, so four of its functions they call are exported now
+
+---
+--- a/arch/arm64/configs/brick_defconfig
++++ b/arch/arm64/configs/brick_defconfig
+@@ -194,6 +194,7 @@
+ CONFIG_SND_PCM_OSS=y
+ CONFIG_SND_SEQUENCER_OSS=y
+ CONFIG_SND_HRTIMER=y
++CONFIG_SND_USB_AUDIO=m
+ CONFIG_SND_SOC=y
+ CONFIG_SND_SUNXI_SOC_SUN50IW10_CODEC=y
+ CONFIG_SND_SUNXI_SOC_SUNXI_DAUDIO=y
+@@ -207,6 +208,12 @@
+ CONFIG_HID_WIIMOTE=y
+ # CONFIG_USB_HID is not set
+ CONFIG_USB=y
++CONFIG_USB_EHCI_HCD=m
++CONFIG_USB_OHCI_HCD=m
++CONFIG_USB_SUNXI_HCD=m
++CONFIG_USB_SUNXI_HCI=m
++CONFIG_USB_SUNXI_EHCI0=m
++CONFIG_USB_SUNXI_OHCI0=m
+ CONFIG_USB_GADGET=y
+ CONFIG_USB_SUNXI_UDC0=y
+ CONFIG_USB_CONFIGFS=y
+--- a/drivers/usb/host/sunxi_hci.c
++++ b/drivers/usb/host/sunxi_hci.c
+@@ -531,6 +531,7 @@
+ 
+ 	USBC_Writel(reg_value, (sunxi_hci->usb_vbase + SUNXI_HCI_PHY_CTRL));
+ }
++EXPORT_SYMBOL(sunxi_hci_set_siddq);
+ 
+ /*
+  * Low-power mode USB standby helper functions.
+@@ -549,6 +550,7 @@
+ 
+ 	USBC_Writel(reg_value, (sunxi_hci->usb_vbase + SUNXI_HCI_CTRL_3));
+ }
++EXPORT_SYMBOL(sunxi_hci_set_wakeup_ctrl);
+ 
+ void sunxi_hci_set_rc_clk(struct sunxi_hci_hcd *sunxi_hci, int is_on)
+ {
+@@ -563,6 +565,7 @@
+ 
+ 	USBC_Writel(reg_value, (sunxi_hci->usb_vbase + SUNXI_USB_PMU_IRQ_ENABLE));
+ }
++EXPORT_SYMBOL(sunxi_hci_set_rc_clk);
+ 
+ #if defined(CONFIG_ARCH_SUN50IW9)
+ void sunxi_hci_set_standby_irq(struct sunxi_hci_hcd *sunxi_hci, int is_on)
+@@ -588,6 +591,7 @@
+ 	reg_value |= 0x01 << SUNXI_USB_EHCI_STANDBY_IRQ_STATUS;
+ 	USBC_Writel(reg_value, (sunxi_hci->usb_vbase + SUNXI_USB_EHCI_TIME_INT));
+ }
++EXPORT_SYMBOL(sunxi_hci_clean_standby_irq);
+ #endif
+ 
+ static int open_clock(struct sunxi_hci_hcd *sunxi_hci, u32 ohci)

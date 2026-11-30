@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Subject: [PATCH] The AXP2202 can put 5 V out of the USB port: a drivevbus regulator
+ that switches the boost and the RBFET between VMID and VBUS, for the port's
+ host controllers to enable (their drvvbus supply) when a USB-C DAC is in.
+ The device tree named the regulator and the driver had none for this chip.
+ The two bits and their order are from Allwinner's later BSP driver
+
+---
+--- a/drivers/regulator/axp2101-regulator.c
++++ b/drivers/regulator/axp2101-regulator.c
+@@ -13,6 +13,7 @@
+  * GNU General Public License for more details.
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+@@ -837,7 +838,96 @@
+ 	.enable_mask	= BIT(2),
+ 	.ops		= &axp20x_ops_sw,
+ };
++
++/*
++ * The AXP2202's 5 V out of the USB port, for when the port is a host: the
++ * boost (MODULE_EN bit 4) makes it on VMID, and the RBFET (RBFET_CTRL bit 0)
++ * connects VMID to VBUS. The boost alone leaves the port without power. One
++ * regulator switches both, in the order Allwinner's later driver has them
++ * (their BSP's axp2101-regulator.c: vmid, then drivevbus supplied by it):
++ * the boost, then the RBFET, and the other way round on the chip it calls
++ * version c, whose VBUS_TYPE (REG 0F) reads 0. That one is untested here:
++ * the Brick's reads 1.
++ *
++ * Off, the RBFET goes first, with the VBUS insert and remove interrupts
++ * (IRQ_EN1 bits 7:6) masked around it and their flags cleared, as theirs
++ * does: the port's own 5 V going away is no cable pulled.
++ */
++#define AXP2202_VBUS_TYPE	0x0f
++#define AXP2202_BOOST_EN	BIT(4)
++#define AXP2202_RBFET_EN	BIT(0)
++#define AXP2202_IRQ_VBUS	0xc0
++
++static int axp2202_drivevbus_enable(struct regulator_dev *rdev)
++{
++	unsigned int type;
++	int ret;
+ 
++	ret = regmap_read(rdev->regmap, AXP2202_VBUS_TYPE, &type);
++	if (ret)
++		return ret;
++	if (type) {
++		ret = regmap_update_bits(rdev->regmap, AXP2202_MODULE_EN,
++					 AXP2202_BOOST_EN, AXP2202_BOOST_EN);
++		if (ret)
++			return ret;
++		return regmap_update_bits(rdev->regmap, AXP2202_RBFET_CTRL,
++					  AXP2202_RBFET_EN, AXP2202_RBFET_EN);
++	}
++	ret = regmap_update_bits(rdev->regmap, AXP2202_RBFET_CTRL,
++				 AXP2202_RBFET_EN, AXP2202_RBFET_EN);
++	if (ret)
++		return ret;
++	return regmap_update_bits(rdev->regmap, AXP2202_MODULE_EN,
++				  AXP2202_BOOST_EN, AXP2202_BOOST_EN);
++}
++
++static int axp2202_drivevbus_disable(struct regulator_dev *rdev)
++{
++	unsigned int masks;
++	int ret;
++
++	ret = regmap_read(rdev->regmap, AXP2202_IRQ_EN1, &masks);
++	if (ret)
++		return ret;
++	regmap_update_bits(rdev->regmap, AXP2202_IRQ_EN1, AXP2202_IRQ_VBUS, 0);
++	ret = regmap_update_bits(rdev->regmap, AXP2202_RBFET_CTRL,
++				 AXP2202_RBFET_EN, 0);
++	/* The flags clear when written 1; only these two */
++	regmap_write(rdev->regmap, AXP2202_IRQ1, AXP2202_IRQ_VBUS);
++	mdelay(10);
++	regmap_write(rdev->regmap, AXP2202_IRQ1, AXP2202_IRQ_VBUS);
++	regmap_update_bits(rdev->regmap, AXP2202_IRQ_EN1, AXP2202_IRQ_VBUS,
++			   masks);
++	if (ret)
++		return ret;
++	return regmap_update_bits(rdev->regmap, AXP2202_MODULE_EN,
++				  AXP2202_BOOST_EN, 0);
++}
++
++static int axp2202_drivevbus_is_enabled(struct regulator_dev *rdev)
++{
++	unsigned int val;
++	int ret = regmap_read(rdev->regmap, AXP2202_RBFET_CTRL, &val);
++
++	return ret ? ret : !!(val & AXP2202_RBFET_EN);
++}
++
++static struct regulator_ops axp2202_ops_drivevbus = {
++	.enable		= axp2202_drivevbus_enable,
++	.disable	= axp2202_drivevbus_disable,
++	.is_enabled	= axp2202_drivevbus_is_enabled,
++};
++
++static const struct regulator_desc axp2202_drivevbus_regulator = {
++	.name		= "drivevbus",
++	.of_match	= of_match_ptr("drivevbus"),
++	.regulators_node = of_match_ptr("regulators"),
++	.type		= REGULATOR_VOLTAGE,
++	.owner		= THIS_MODULE,
++	.ops		= &axp2202_ops_drivevbus,
++};
++
+ static const struct regulator_desc axp2585_drivevbus_regulator = {
+ 	.name		= "drivevbus",
+ 	.supply_name	= "drivevbus",
+@@ -1083,6 +1173,8 @@
+ 	case AXP2202_ID:
+ 		regulators = axp2202_regulators;
+ 		nregulators = AXP2202_REG_ID_MAX;
++		drivevbus = of_property_read_bool(pdev->dev.parent->of_node,
++						  "x-powers,drive-vbus-en");
+ 		break;
+ 	default:
+ 		dev_err(&pdev->dev, "Unsupported AXP variant: %ld\n",
+@@ -1203,6 +1295,11 @@
+ 						       &axp2585_drivevbus_regulator,
+ 						       &config);
+ 			break;
++		case AXP2202_ID:
++			rdev = devm_regulator_register(&pdev->dev,
++						       &axp2202_drivevbus_regulator,
++						       &config);
++			break;
+ 		default:
+ 			dev_err(&pdev->dev, "AXP variant: %ld unsupported drivevbus\n",
+ 				axp20x->variant);

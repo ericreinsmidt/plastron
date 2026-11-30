@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Subject: [PATCH] The USB port stops supplying 5 V when its host side is
+ switched off: ehci_enable and ohci_enable each enabled the port's VBUS
+ supply once more after starting their controller, outside the count the
+ start and stop keep, and switching them off undid only the counted one. On
+ the Brick the boost and the RBFET stayed on (REG 19 0x16, REG 13 0x01) with
+ both controllers stopped, 5 V on a port a computer could then be plugged
+ into
+
+---
+--- a/drivers/usb/host/ehci_sunxi.c
++++ b/drivers/usb/host/ehci_sunxi.c
+@@ -451,8 +451,10 @@
+ 		sunxi_ehci->hsic_enable_flag = 1;
+ 		sunxi_usb_enable_ehci(sunxi_ehci->usbc_no);
+ 
+-		if (sunxi_ehci->usbc_no == HCI0_USBC_NO)
+-			sunxi_set_host_vbus(sunxi_ehci, 1);
++		/* No second 5 V on here: starting the controller has turned
++		 * it on, counted, and stopping it turns it off. A second,
++		 * uncounted one from here was never undone, so the port kept
++		 * supplying 5 V after its host side was switched off. */
+ 
+ 		if (sunxi_ehci->hsic_ctrl_flag)
+ 			sunxi_set_host_hisc_rdy(sunxi_ehci, 1);
+--- a/drivers/usb/host/ohci_sunxi.c
++++ b/drivers/usb/host/ohci_sunxi.c
+@@ -115,8 +115,10 @@
+ 		ohci_enable[sunxi_ohci->usbc_no] = 0;
+ 		sunxi_usb_enable_ohci(sunxi_ohci->usbc_no);
+ 
+-		if (sunxi_ohci->usbc_no == HCI0_USBC_NO)
+-			sunxi_set_host_vbus(sunxi_ohci, 1);
++		/* No second 5 V on here: starting the controller has turned
++		 * it on, counted, and stopping it turns it off. A second,
++		 * uncounted one from here was never undone, so the port kept
++		 * supplying 5 V after its host side was switched off. */
+ 
+ 	} else if (value == 0) {
+ 		ohci_enable[sunxi_ohci->usbc_no] = 1;

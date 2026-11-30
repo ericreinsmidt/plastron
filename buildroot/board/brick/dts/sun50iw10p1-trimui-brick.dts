@@ -3002,6 +3002,31 @@
 			phandle = <0x177>;
 		};
 
+		/* The port's host side, for a USB-C DAC: Allwinner's nodes from
+		 * sun50iw10p1.dtsi, which this tree did not have. With usbc0 an
+		 * OTG port (usb_port_type 2) the drivers start nothing until
+		 * asked through ehci_enable and ohci_enable; the 5 V out is
+		 * the power chip's, drivevbus (kernel patch 0049). */
+		ehci0: ehci0-controller@0x05101000 {
+			compatible = "allwinner,sunxi-ehci0";
+			reg = <0x00 0x5101000 0x00 0xfff 0x00 0x00 0x00 0x100 0x00 0x5100000 0x00 0x1000 0x00 0x7010250 0x00 0x10 0x00 0x5200000 0x00 0x1000>;
+			interrupts = <0x00 0x1e 0x04>;
+			clocks = <&clk_usbphy0 &clk_usbehci0 &clk_usbehci1 &clk_usbphy1>;
+			hci_ctrl_no = <0x00>;
+			drvvbus-supply = <&reg_drivevbus>;
+			status = "okay";
+		};
+
+		ohci0: ohci0-controller@0x05101400 {
+			compatible = "allwinner,sunxi-ohci0";
+			reg = <0x00 0x5101000 0x00 0xfff 0x00 0x00 0x00 0x100 0x00 0x5100000 0x00 0x1000 0x00 0x7010250 0x00 0x10 0x00 0x5200000 0x00 0x1000>;
+			interrupts = <0x00 0x1f 0x04>;
+			clocks = <&clk_usbphy0 &clk_usbohci0 &clk_usbohci1 &clk_usbphy1>;
+			hci_ctrl_no = <0x00>;
+			drvvbus-supply = <&reg_drivevbus>;
+			status = "okay";
+		};
+
 
 
 		usbc1: usbc1@0 {

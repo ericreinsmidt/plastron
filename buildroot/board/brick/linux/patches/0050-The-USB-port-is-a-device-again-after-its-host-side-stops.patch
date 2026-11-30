@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Reinsmidt <735251+ericreinsmidt@users.noreply.github.com>
+Subject: [PATCH] The USB port goes back to being a device when its host controllers
+ stop: EHCI0 and OHCI0 take the port's one PHY from the OTG controller as
+ they start and never returned it, so a computer plugged in after a DAC
+ found nothing until a restart. The last of the two to close its clock now
+ routes the PHY back
+
+---
+--- a/drivers/usb/host/sunxi_hci.c
++++ b/drivers/usb/host/sunxi_hci.c
+@@ -593,6 +593,23 @@
+ }
+ EXPORT_SYMBOL(sunxi_hci_clean_standby_irq);
+ #endif
++
++/*
++ * How many of port 0's host controllers (EHCI0, OHCI0) have its PHY. It is
++ * one PHY, the OTG controller's too; open_clock gives it to the HCI and
++ * nothing gave it back, so after a spell as a host the port was dead as a
++ * device until a restart. The last one to close gives it back.
++ */
++static atomic_t hci0_phy_users = ATOMIC_INIT(0);
++
++static void USBC_SelectPhyToOtg(struct sunxi_hci_hcd *sunxi_hci)
++{
++	int reg_value;
++
++	reg_value = USBC_Readl(sunxi_hci->otg_vbase + SUNXI_OTG_PHY_CFG);
++	reg_value |= 0x01;
++	USBC_Writel(reg_value, (sunxi_hci->otg_vbase + SUNXI_OTG_PHY_CFG));
++}
+ 
+ static int open_clock(struct sunxi_hci_hcd *sunxi_hci, u32 ohci)
+ {
+@@ -637,6 +654,8 @@
+ 			sunxi_hci->mod_usbphy &&
+ 			!sunxi_hci->clk_is_open) {
+ 		sunxi_hci->clk_is_open = 1;
++		if (sunxi_hci->usbc_no == HCI0_USBC_NO)
++			atomic_inc(&hci0_phy_users);
+ 		if (clk_prepare_enable(sunxi_hci->ahb))
+ 			DMSG_PANIC("ERR:try to prepare_enable %s_ahb failed!\n",
+ 				sunxi_hci->hci_name);
+@@ -722,6 +741,9 @@
+ 			sunxi_hci->mod_usbphy &&
+ 			sunxi_hci->clk_is_open) {
+ 		sunxi_hci->clk_is_open = 0;
++		if (sunxi_hci->usbc_no == HCI0_USBC_NO &&
++		    atomic_dec_and_test(&hci0_phy_users) && sunxi_hci->otg_vbase)
++			USBC_SelectPhyToOtg(sunxi_hci);
+ 
+ 		if (sunxi_hci->hsic_flag) {
+ 			if (sunxi_hci->hsic_ctrl_flag) {
